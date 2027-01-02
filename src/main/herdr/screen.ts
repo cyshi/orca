@@ -1,9 +1,11 @@
+const ANSI_SGR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;:]*m`, 'g')
+
 // Parse the completed TUI frame only. User input echoes contain quoted tokens.
 export function extractReply(screen: string, marker: string): string {
   if (!/^ORCA_[a-f0-9]{32}$/.test(marker)) {
     throw new Error('Invalid native turn marker')
   }
-  const lines = screen.split(/\r?\n/)
+  const lines = screen.replace(ANSI_SGR, '').split(/\r?\n/)
   const start = new RegExp(`^\\s*(?:[•✦●◆▸]\\s*)?${marker}(?:[ \\t]|$)`, 'u')
   const first = lines.findIndex((line) => start.test(line))
   if (first === -1 || lines.findLastIndex((line) => start.test(line)) !== first) {

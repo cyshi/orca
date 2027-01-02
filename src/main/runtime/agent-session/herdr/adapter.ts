@@ -1,10 +1,14 @@
+import type { AgentJournalApprovalItem } from '#shared/agent-session/journal/agent-session-journal-types'
 import {
   codexProviderHandle,
   claudeProviderHandle
 } from '#shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import type { AgentSessionProviderHandleLink } from '#shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 import { randomUUID } from 'node:crypto'
-import { agentJournalItemKey } from '#shared/agent-session/journal/agent-session-journal-item-key'
+import {
+  agentJournalItemKey,
+  agentJournalSubmissionKey
+} from '#shared/agent-session/journal/agent-session-journal-item-key'
 import type { AgentJournalItemIdentity } from '#shared/agent-session/journal/agent-session-journal-identity'
 import type {
   StructuredAgentSessionAcquireInput,
@@ -288,7 +292,6 @@ function herdrDispatch(
       sessionId: input.sessionId,
       recordId: randomUUID()
     })
-    const user = identity()
     const root = identity()
     const handoff = Promise.withResolvers<void>()
     const turn: Turn = {
@@ -302,35 +305,54 @@ function herdrDispatch(
       kind: 'turn' as const,
       state: 'running' as const,
       turnId: turn.id,
-      userItemId: agentJournalItemKey(user),
+      // The client submission already owns the user message. Herdr has no provider echo.
+      userItemId: agentJournalSubmissionKey(input.clientMessageId),
       startedAt: Date.now()
     }
     const prompt = (approval: Approval) => {
       const request = identity()
       turn.pending = { key: agentJournalItemKey(request), prompt: approval }
-      events.appendItem(
-        request,
-        {
-          kind: 'approval',
-          personOnly: true,
-          title: `${terminal.agent} · Herdr ${terminal.id}`,
-          detail: approval.detail,
-          options: [
-            ...(approval.allowOnce
-              ? [{ id: 'once', label: 'Allow once', intent: 'allow_once' as const }]
-              : []),
-            { id: 'deny', label: 'Stop', intent: 'reject_once' }
-          ],
-          resolution: {
-            state: 'pending',
-            selectedOptionId: null,
-            resolvedAt: null,
-            resolvedBy: null
-          }
-        },
-        options
-      )
+      const card: AgentJournalApprovalItem = {
+        kind: 'approval',
+        personOnly: true,
+        title: `${terminal.agent} · Herdr ${terminal.id}`,
+        detail: approval.detail,
+        options: [
+          ...(approval.allowOnce
+            ? [{ id: 'once', label: 'Allow once', intent: 'allow_once' as const }]
+            : []),
+          { id: 'deny', label: 'Stop', intent: 'reject_once' }
+        ],
+        resolution: {
+          state: 'pending',
+          selectedOptionId: null,
+          resolvedAt: null,
+          resolvedBy: null
+        }
+      }
+      events.appendItem(request, card, options)
       events.publish()
+      return () => {
+        if (turn.pending?.prompt !== approval) {
+          return
+        }
+        delete turn.pending
+        events.appendItem(
+          request,
+          {
+            ...card,
+            resolution: {
+              state: 'cancelled',
+              selectedOptionId: null,
+              resolvedAt: Date.now(),
+              resolvedBy: null,
+              cancelCause: 'superseded'
+            }
+          },
+          options
+        )
+        events.publish()
+      }
     }
     let failure = 'Native input delivery is unconfirmed'
     await admitStructuredAgentSessionInput(input.admitFreshInput, () => {
@@ -349,7 +371,6 @@ function herdrDispatch(
         .turn(message, prompt, turn.stop.signal, () => {
           turn.sent = true
           session.instructions = null
-          events.appendItem(user, input.body, { ...options, echoOf: input.clientMessageId })
           events.appendItem(root, running, lifecycle)
           events.publish()
           handoff.resolve()
@@ -410,6 +431,9 @@ function herdrDispatch(
     if (!turn.sent) {
       return { state: 'unknown', reason: failure }
     }
-    return { state: 'accepted', providerIdentity: user }
+    return {
+      state: 'accepted',
+      providerIdentity: { provider: 'orca', clientMessageId: input.clientMessageId }
+    }
   })
 }

@@ -14,6 +14,7 @@ export type Boot = {
   model?: string
   readOnly?: boolean
   resume?: string
+  config?: () => Promise<{ args: string[]; dispose: () => Promise<void> }>
   parent?: string
   signal?: AbortSignal
 }
@@ -22,7 +23,7 @@ export type Approval = {
   allowOnce: boolean
   decide: (allow: boolean, commit: () => Promise<void>) => Promise<void>
 }
-type Ask = (prompt: Approval) => void
+type Ask = (prompt: Approval) => void | (() => void)
 
 function word(info: Fields) {
   return info.status ? fields(info.status).state : null
@@ -36,7 +37,7 @@ export class NativeTerminal {
     readonly pid: number,
     private readonly owner: { name: string; created: number },
     readonly reattached: boolean,
-    private readonly resume?: NativeResume
+    private readonly resources: { resume?: NativeResume; disposeConfig?: () => Promise<void> }
   ) {}
 
   static async launch(core: Core, boot: Boot) {
@@ -81,6 +82,12 @@ export class NativeTerminal {
           boot.model,
           boot.readOnly
         )
+    const config = old
+      ? undefined
+      : await boot.config?.().catch(async (error) => {
+          await resume?.discard()
+          throw error
+        })
     const info =
       old ??
       (await core
@@ -89,12 +96,15 @@ export class NativeTerminal {
           labels: { orca: binding },
           cwd: boot.cwd,
           env: boot.env,
-          argv: resume?.argv,
+          argv: resume
+            ? [resume.argv[0], ...(config?.args ?? []), ...resume.argv.slice(1)]
+            : undefined,
           no_notify: true,
           ...(boot.parent ? { parent: boot.parent } : { no_parent: true }),
           size: { cols: 240, rows: 180 }
         })
         .catch(async (error) => {
+          await config?.dispose()
           await resume?.discard()
           throw error
         }))
@@ -104,6 +114,8 @@ export class NativeTerminal {
       typeof info.created_ms !== 'number' ||
       info.name !== name
     ) {
+      await config?.dispose()
+      await resume?.discard()
       throw new Error('Unidentified Herdr process')
     }
     const terminal = new NativeTerminal(
@@ -113,7 +125,7 @@ export class NativeTerminal {
       info.pid,
       { name, created: info.created_ms },
       Boolean(old),
-      resume
+      { resume, disposeConfig: config?.dispose }
     )
     try {
       if (!old) {
@@ -143,7 +155,7 @@ export class NativeTerminal {
       ) {
         throw new Error('agy could not restore this conversation')
       }
-      return this.resume?.handle ?? existing
+      return this.resources.resume?.handle ?? existing
     }
     if (this.reattached) {
       return existing
@@ -191,26 +203,82 @@ export class NativeTerminal {
     return info
   }
 
-  private async confirm(info: Fields, ask: Ask, signal: AbortSignal) {
+  private async permissionScreen() {
     const screen = await this.core.read(this.id)
+    // agy asynchronously adds a right-aligned notification count to its footer.
+    return this.agent === 'antigravity'
+      ? screen
+          .replace(
+            /(^|\n)esc to cancel +([^\n]+?) \u00b7 \u2691 \d+ needs you \u00b7 alt\+\[ agents[ \t]*\n?$/,
+            '$1esc to cancel $2'
+          )
+          .replace(/(^|\n)esc to cancel +([^\n]+?)\s*$/, '$1esc to cancel $2')
+      : screen
+  }
+
+  private async confirm(info: Fields, ask: Ask, signal: AbortSignal) {
+    if (word(info) !== 'blocked') {
+      return
+    }
+    const screen = await this.permissionScreen()
     signal.throwIfAborted()
     const status = fields(info.status)
     const tail = screen.trimEnd().split('\n').slice(-12).join('\n')
-    const detail = [status.msg, screen.trimEnd().split('\n').slice(-64).join('\n')]
+    const request = screen.slice(
+      Math.max(
+        0,
+        screen.lastIndexOf('Requesting permission for:'),
+        screen.lastIndexOf('\nEdit file'),
+        screen.lastIndexOf('\nPending edit')
+      )
+    )
+    const detail = [status.msg, request.trimEnd().split('\n').slice(-36).join('\n')]
       .filter(Boolean)
       .join('\n')
     const allowOnce =
       status.kind === 'permission' &&
-      tail.split('\n').filter((line) => /^\s*[>❯›]/.test(line)).length === 1 &&
+      tail.split('\n').filter((line) => /^\s*[>\u276f\u203a]/.test(line)).length === 1 &&
       !/trust (?:this|the) (?:folder|directory)|sign in/i.test(tail) &&
-      /^\s*[>❯›]\s*(?:1[.)]\s*)?(?:Yes, accept this change|Yes, proceed(?: \(y\))?|Yes|Allow once|Allow this time)\s*$/im.test(
+      /^\s*[>\u276f\u203a]\s*(?:1[.)]\s*)?(?:Yes, accept this change|Yes, run command|Yes, proceed(?: \(y\))?|Yes|Allow once|Allow this time)\s*$/im.test(
         tail
       )
-    await new Promise<void>((resolve, reject) => {
-      let claimed = false
-      const abort = () => reject(signal.reason)
-      signal.addEventListener('abort', abort, { once: true })
-      ask({
+    const watcher = new AbortController()
+    const waitForChange = () =>
+      this.core.request(
+        'events.subscribe',
+        { terminal: this.id },
+        AbortSignal.any([signal, watcher.signal]),
+        2_147_483_647,
+        (event) => {
+          if (Array.isArray(event.terminals)) {
+            return event.terminals.some((row) => {
+              const t = fields(row)
+              return (
+                t.address === this.id && (word(t) !== 'blocked' || t.status_ms !== info.status_ms)
+              )
+            })
+          }
+          if (event.type === 'finished') {
+            return true
+          }
+          if (event.type !== 'status') {
+            return false
+          }
+          const data = fields(event.data)
+          return (
+            word(data) !== 'blocked' ||
+            (data.status_ms !== undefined && data.status_ms !== info.status_ms)
+          )
+        }
+      )
+    let claimed = false
+    let committed = false
+    const decision = Promise.withResolvers<void>()
+    const cancel = () => decision.reject(signal.reason)
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      // The person can also answer in the native terminal. Retire the card without inventing a choice.
+      const retire = ask({
         detail,
         allowOnce,
         decide: async (allow, commit) => {
@@ -219,50 +287,64 @@ export class NativeTerminal {
           }
           claimed = true
           try {
-            const current = await this.inspect()
-            if (
-              word(current) !== 'blocked' ||
-              current.status_ms !== info.status_ms ||
-              current.turn !== info.turn ||
-              (await this.core.read(this.id)) !== screen
-            ) {
-              throw new Error('Stale native permission prompt')
-            }
-            signal.throwIfAborted()
-            await commit()
-            signal.throwIfAborted()
-            if (allow) {
-              if ((await this.core.read(this.id)) !== screen) {
-                throw new Error('Native prompt changed during confirmation')
+            const check = async () => {
+              const current = await this.inspect()
+              if (
+                word(current) !== 'blocked' ||
+                current.status_ms !== info.status_ms ||
+                current.turn !== info.turn ||
+                (await this.permissionScreen()) !== screen
+              ) {
+                throw new Error('Stale native permission prompt')
               }
-              await this.call('keys', { keys: ['enter'] }, signal)
-            } else if (!(await this.interrupt().catch(() => false))) {
-              await this.close()
+              signal.throwIfAborted()
             }
-            signal.removeEventListener('abort', abort)
+            await check()
+            await commit()
+            committed = true
+            await check()
             if (allow) {
-              resolve()
+              await this.call('keys', { keys: ['enter'] }, signal)
+              decision.resolve()
             } else {
-              reject(new Error('Native request declined'))
+              if (!(await this.interrupt().catch(() => false))) {
+                await this.close()
+              }
+              decision.reject(new Error('Native request declined'))
             }
           } catch (error) {
-            reject(error)
+            decision.reject(error)
             throw error
           }
         }
       })
-    })
-    await this.core.request('events.subscribe', { terminal: this.id }, signal, 15000, (event) => {
-      if (Array.isArray(event.terminals)) {
-        return event.terminals.some(
-          (row) => word(fields(row)) !== 'blocked' || fields(row).status_ms !== info.status_ms
-        )
+      const moved = waitForChange()
+      void moved
+        .then(() => {
+          if (!claimed) {
+            claimed = true
+            decision.resolve()
+          }
+        })
+        .catch(decision.reject)
+      try {
+        await decision.promise
+      } finally {
+        if (!committed) {
+          retire?.()
+        }
       }
-      return (
-        event.type === 'finished' ||
-        (event.type === 'status' && word(fields(event.data)) !== 'blocked')
-      )
-    })
+      const deadline = setTimeout(() => watcher.abort(), 15000)
+      try {
+        await moved
+      } finally {
+        clearTimeout(deadline)
+      }
+    } finally {
+      claimed = true
+      signal.removeEventListener('abort', cancel)
+      watcher.abort()
+    }
   }
 
   async turn(text: string, ask: Ask, signal: AbortSignal, onSent: () => void) {
@@ -299,7 +381,7 @@ export class NativeTerminal {
       throw new Error('Unconfirmed native input. Do not automatically retry.')
     }
     onSent()
-    await this.resume?.capture()
+    await this.resources.resume?.capture()
     return this.complete(marker, Number(before.turn), ask, signal)
   }
 
@@ -314,7 +396,7 @@ export class NativeTerminal {
       await this.confirm(await this.inspect(), ask, signal)
       result = await wait()
     }
-    await this.resume?.capture()
+    await this.resources.resume?.capture()
     const end = await this.inspect()
     if (
       result.reason !== 'status' ||
@@ -366,7 +448,8 @@ export class NativeTerminal {
       throw error
     })
     if (!info) {
-      await this.resume?.discard()
+      await this.resources.disposeConfig?.()
+      await this.resources.resume?.discard()
       return true
     }
     if (info.name !== this.owner.name || info.created_ms !== this.owner.created) {
@@ -378,12 +461,13 @@ export class NativeTerminal {
       }
       await this.call('kill')
     }
+    await this.resources.disposeConfig?.()
     await this.call('rm').catch((error) => {
       if (!(error instanceof CoreError && error.kind === 'not_found')) {
         throw error
       }
     })
-    await this.resume?.discard()
+    await this.resources.resume?.discard()
     return true
   }
 }

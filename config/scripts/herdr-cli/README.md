@@ -11,10 +11,17 @@ Put `hc`, `codex`, `claude` and `agy` on the host and Herdr login PATH. Authenti
 - The bridge sends text to interactive programs via `hc connect`. It waits for confirmation before reporting delivery and never falls back to another model transport on error. Standard CLI histories and provider retention apply. Orca's session environment and instructions go to that native process.
 - A live terminal must match the session, workspace and process identity. Cold starts use Codex's status UUID, Claude's assigned session ID or agy's conversation UUID. agy reports its ID after the first send. A private temporary log under `herdr-resume` is removed once the ID is captured or the terminal is closed. A crash can leave this log behind.
 - Stop interrupts the current turn. An unconfirmed interrupt closes the owned terminal. A recognized permission dialog offers a person a single approval or Stop. An unrecognized dialog only offers Stop. A changed prompt invalidates the decision. Login, workspace trust and first-run questions stay with the native client.
+- Codex receives Orca instructions, the shell command environment and compatible MCP servers in a private launch profile. Claude Code receives compatible MCP servers through a private config file. The files are created with mode 0600 and removed on normal terminal close. A host crash may leave sensitive configuration behind in the Codex home or the Orca profile's `herdr-config` directory. agy uses its native tools and the Orca CLI environment.
 
 ## Verification and limits
 
-On macOS, with an isolated profile and the real Orca session host, Codex and agy answered, then recalled the two inputs after a cold start. Interrupting Codex allowed another turn in the same session. A separate host harness used Bot delivery, worker preamble delivery and Orca's item, dispatch and mailbox stores to review a resume-ID bug. agy returned a failing example. After the guard changed and 39 argument checks passed, the restored Codex coordinator accepted the fix. The harness performed the database operations and delivered the report. This did not exercise a desktop click path or autonomous tool use. Claude Code was installed but signed out.
+On macOS, start the built orcad server with an isolated profile and open the Orca web client. Link a local test project to a new Codex Bot with approval prompts enabled. In Home Chat, send one request to create an item, dispatch one Antigravity worker to fix the ANSI-colored reply parser, independently run `node --test reply.test.mjs` and close the item only on success. Answer individual permission requests as a person. Do not create the item or dispatch from a separate driver.
+
+The test project used a copy of `src/main/herdr/screen.ts` named `reply.ts` from before the fix. The five checks covered plain replies, colored delimiters, multiline text with a literal END_ORCA, invalid frames and non-SGR escapes. Two failed before the edit. The native agy worker edited only the parser, ran the checks and sent a worker_done report. Codex independently ran all five checks successfully. The item history recorded the Bot as the actor for creation, linking, progress, acceptance comment and closure. The first run also exposed a stale permission card after approval in the native terminal. The Bot stopped a duplicate follow-up before closing.
+
+A second run caught a false prompt mismatch when agy added a pending-count badge to its footer. With that fixed, a fresh profile completed the same one-message task with a single dispatch. Five individual approvals in Orca Home Chat covered inspecting the workspace, reproducing the failure, editing the parser, retesting with a Git status and diff, and sending the report. The Bot independently verified the fix and closed the item. The worker used the registered agent ID `antigravity`. The Orca CLI does not accept `agy` as an agent ID.
+
+Separate session-host checks covered cold resume for Codex and agy and interruption followed by another Codex turn. Claude Code was installed but signed out.
 
 The adapter reads a final text frame from a TUI and asks for replies under 3,500 characters. Formatting can wrap and a TUI change can break detection. Missing or ambiguous frames fail the turn. There is no streaming, image input, per-turn model switching, SDK-provided tools, live account change, WSL support or recovery of an interrupted tool call. Restricted Bot look-around and reply-only jobs are refused because the TUI cannot enforce their tool policy. Normal Bot conversations and worker tasks use native CLI tools and their local permission settings.
 
@@ -46,7 +53,7 @@ The first JSON line names the private run directory under `~/.cache/orca-hc-poc`
 
 This proof is limited to one coordinator, one worker and short text replies. The parser reads at most three screen lines for Codex and one for agy. A random per-turn marker, end token, terminal identity and Herdr turn counters guard against stale or partial replies. TUI changes can break the parser. Long transcripts, retries across restarts, automatic background monitoring and integration with existing desktop Bot chats are outside this proof.
 
-## Live verification
+## Standalone command results
 
 | Chat context                                 | Assignment                           | Worker report | Codex review | Exact check | Stored item |
 | -------------------------------------------- | ------------------------------------ | ------------- | ------------ | ----------- | ----------- |

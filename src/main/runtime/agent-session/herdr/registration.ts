@@ -1,3 +1,8 @@
+import { nativeConfig } from './native-config'
+import { agentOwnMcpServerNames } from '../../../mcp-servers/agent-own-mcp-server-names'
+import { deliverHostMcpServers } from '../../../mcp-servers/session-host-mcp-delivery'
+import { SessionMcpTools, withSessionMcpToolsEnv } from '../../../mcp-servers/session-mcp-tools'
+import type { Boot } from '../../../herdr/terminal'
 import { linkedSkillsSection } from '../../../native-chat/native-chat-skill-roots'
 import type { StructuredAgentDefinition } from '../../../native-chat/agent-session-wire/providers/structured-agent-definition'
 import type {
@@ -19,7 +24,7 @@ export function nativeRegistration(
   if (!usesHerdr(agent)) {
     return undefined
   }
-  const resolve = composeStructuredLaunch<{ instructions: string | null; readOnly: boolean }>(
+  const resolve = composeStructuredLaunch<{ instructions: string | null; tools: SessionMcpTools }>(
     definition,
     structuredAgentLaunchSources(context),
     async (basis) => {
@@ -32,12 +37,24 @@ export function nativeRegistration(
       if (home && 'variable' in home && home.path) {
         env[home.variable] = home.path
       }
+      const cwd = await basis.launchDirectory()
+      const tools =
+        agent === 'antigravity'
+          ? SessionMcpTools.none
+          : await deliverHostMcpServers(
+              basis.record.sessionId,
+              agent,
+              await basis.toolServers(false),
+              async () =>
+                agentOwnMcpServerNames(agent, { ...(await basis.environment()), ...env }, cwd)
+            )
       return {
         launch: {
           instructions: await basis.instructions(linkedSkillsSection(linked, linked.projects)),
-          readOnly: Boolean(basis.readOnly)
+          tools
         },
-        env,
+        env: withSessionMcpToolsEnv(env, tools),
+        commandEnv: tools.commandEnv,
         inheritedEnvToDelete: []
       }
     }
@@ -54,7 +71,7 @@ export function nativeRegistration(
           env[key] = ''
         }
       }
-      return {
+      const boot: Boot = {
         agent,
         adopting:
           context.store.getRecord(input.identity.sessionId)?.providerHandleChain.length === 0,
@@ -62,11 +79,14 @@ export function nativeRegistration(
         sessionId: input.identity.sessionId,
         cwd: launch.cwd,
         env,
-        instructions: launch.instructions,
-        readOnly: launch.readOnly,
         model: input.options?.model,
         resume: input.identity.providerHandle?.nativeId,
         signal: input.signal
+      }
+      return {
+        ...boot,
+        instructions: agent === 'codex' ? null : launch.instructions,
+        config: nativeConfig(boot, launch.tools, launch.commandEnv ?? {}, launch.instructions)
       }
     },
     undefined,
