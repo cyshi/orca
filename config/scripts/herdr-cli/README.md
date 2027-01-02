@@ -1,4 +1,24 @@
-# Orca bot workflow through Herdr Core
+# Orca sessions through Herdr Core
+
+This branch defaults local Codex, Claude Code and Antigravity structured sessions to an interactive CLI under Herdr Core. The standard chat, Bot message and structured worker paths share the adapter in `src/main/runtime/agent-session/herdr` and the terminal bridge in `src/main/herdr`. Newly assigned local workers of these types select the chat transport even when the ordinary preference is terminal. Existing terminal reuse, remote execution and other providers keep their own routing.
+
+## Running the branch
+
+Put `hc`, `codex`, `claude` and `agy` on the host and Herdr login PATH. Authenticate and complete each native client's first-run setup in the intended workspace first. Use a separate Orca development profile. Launch Orca as usual. The adapter defaults to the Herdr session `orca-native`. Inspect its terminals with `hc ls --session orca-native --table`.
+
+- Set `ORCA_HERDR_SESSION` to isolate profiles. The optional executable overrides are `ORCA_HERDR_HC`, `ORCA_HERDR_CODEX`, `ORCA_HERDR_CLAUDE` and `ORCA_HERDR_AGY`. Orca's installation checks still need to discover the programs.
+- Restart with `ORCA_HERDR_CORE=0` to use the upstream adapters for new sessions. Keep the profile's Herdr resume files with the profile. The upstream ACP adapter cannot interpret a Herdr alias.
+- The bridge sends text to interactive programs via `hc connect`. It waits for confirmation before reporting delivery and never falls back to another model transport on error. Standard CLI histories and provider retention apply. Orca's session environment and instructions go to that native process.
+- A live terminal must match the session, workspace and process identity. Cold starts use Codex's status UUID, Claude's assigned session ID or agy's conversation UUID. agy reports its ID after the first send. A private temporary log under `herdr-resume` is removed once the ID is captured or the terminal is closed. A crash can leave this log behind.
+- Stop interrupts the current turn. An unconfirmed interrupt closes the owned terminal. A recognized permission dialog offers a person a single approval or Stop. An unrecognized dialog only offers Stop. A changed prompt invalidates the decision. Login, workspace trust and first-run questions stay with the native client.
+
+## Verification and limits
+
+On macOS, with an isolated profile and the real Orca session host, Codex and agy answered, then recalled the two inputs after a cold start. Interrupting Codex allowed another turn in the same session. A separate host harness used Bot delivery, worker preamble delivery and Orca's item, dispatch and mailbox stores to review a resume-ID bug. agy returned a failing example. After the guard changed and 39 argument checks passed, the restored Codex coordinator accepted the fix. The harness performed the database operations and delivered the report. This did not exercise a desktop click path or autonomous tool use. Claude Code was installed but signed out.
+
+The adapter reads a final text frame from a TUI and asks for replies under 3,500 characters. Formatting can wrap and a TUI change can break detection. Missing or ambiguous frames fail the turn. There is no streaming, image input, per-turn model switching, SDK-provided tools, live account change, WSL support or recovery of an interrupted tool call. Restricted Bot look-around and reply-only jobs are refused because the TUI cannot enforce their tool policy. Normal Bot conversations and worker tasks use native CLI tools and their local permission settings.
+
+## Standalone command from the original proof
 
 This opt-in Bun command exercises Orca's BotItemsStore, Run, Task, Dispatch, inbox and worker report reconciliation in a fresh local profile. It leaves Electron, the desktop chat routes, and your usual databases alone.
 

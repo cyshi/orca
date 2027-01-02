@@ -1,3 +1,4 @@
+import { usesHerdr } from '../../../../../../herdr/route'
 import { z } from 'zod'
 import { lazyZodSchema } from '#shared/schema/lazy-zod-schema'
 import { isInBotHome } from '../../../../../../bots/workspaces/bot-home-membership'
@@ -73,7 +74,11 @@ export function lineageModeForResolvedAgent(
     agent: string | undefined
   }
 ): ReturnType<typeof decideWorkerStartMode> {
-  if (!start.chatLineage || !start.agent || start.agent === start.params.agent) {
+  if (
+    (!start.chatLineage && !usesHerdr(start.agent)) ||
+    !start.agent ||
+    start.agent === start.params.agent
+  ) {
     return decided
   }
   return decideWorkerStartMode({

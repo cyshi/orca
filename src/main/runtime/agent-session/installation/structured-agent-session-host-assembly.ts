@@ -1,3 +1,4 @@
+import { nativeRegistration } from '../herdr/registration'
 import { getAgentSessionOptionLaunchCatalog } from '#shared/agent-session/options/agent-session-option-catalog'
 import { watchEmptyChatRows } from './structured-agent-session-empty-chat-rows'
 import { structuredQuestionStatusObserver } from './structured-agent-session-question-status-observer'
@@ -166,7 +167,8 @@ export async function installOnJournal(
     host: () => host
   }
   const registrations = STRUCTURED_AGENT_RUNTIME_REGISTRATIONS.map(
-    ({ definition, createAdapter }) => ({ definition, adapter: createAdapter(context) })
+    ({ definition, createAdapter }) =>
+      nativeRegistration(definition, context) ?? { definition, adapter: createAdapter(context) }
   )
   const agents = new StructuredAgentRegistry(registrations)
   const dynamicAgents = createDynamicCustomAcpAdapterPool(agents, context)

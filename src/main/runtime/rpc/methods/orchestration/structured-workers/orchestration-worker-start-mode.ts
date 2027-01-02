@@ -1,3 +1,4 @@
+import { usesHerdr } from '../../../../../herdr/route'
 /** Reuse shared agent-launch-mode; orchestration contributes only worker/--terminal vocabulary for its established receipts. */
 
 import {
@@ -44,7 +45,7 @@ export function decideWorkerStartMode(args: {
   return decideAgentLaunchMode({
     placement: args.params,
     settings: args.settings,
-    chatLineage: args.chatLineage,
+    chatLineage: usesHerdr(args.params.agent) || args.chatLineage,
     vocabulary: WORKER_START_VOCABULARY
   })
 }
