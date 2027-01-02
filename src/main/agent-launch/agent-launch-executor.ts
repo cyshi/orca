@@ -1,8 +1,6 @@
+import { usesHerdr } from '../herdr/route'
 import type { RuntimeTerminalCreate } from '../../shared/terminal/runtime/runtime-terminal-create-contract'
 import { decideAgentLaunchIntentMode } from './agent-launch-intent-mode'
-/** Structured launches create the workspace without an agent, then ask its host for chat support.
- * The host needs the created workspace to answer; a definitive refusal starts a terminal agent. */
-
 import { assertAgentPromptRequestActive } from '../runtime/terminal/input/agent-prompt-signals'
 import { parsePaneKey } from '../../shared/workspace-layout/stable-pane-id'
 import {
@@ -16,36 +14,21 @@ import {
 } from './agent-launch-warnings'
 import {
   launchPromptCreateInputs,
-  deliverTerminalLaunchPrompt,
-  HANDED_TO_TERMINAL,
   promptReceipt,
   settledAtCreation,
-  settleLaunchPromptDisposal,
-  terminalPromptCreateInputs
+  settleLaunchPromptDisposal
 } from './agent-launch-prompt-delivery'
 import { AgentLaunchSurfaceUnavailableError } from './agent-launch-surface-refusal'
-import { structuredAgentSessionRefusalMessage } from '../native-chat/agent-session-wire/operations/structured-agent-session-refusal-message'
-import { isDefinitiveAgentSessionCreateRefusal } from '../../shared/agent-session/failures/agent-session-definitive-refusal'
 import {
   resolveAgentLaunchModeOnHost,
   type AgentLaunchModeSettlement,
-  DEFAULT_LAUNCH_VOCABULARY,
-  downgradeAgentLaunchModeForStructuredRefusal,
-  warnStructuredLaunchDowngrade
+  DEFAULT_LAUNCH_VOCABULARY
 } from './agent-launch-mode'
 
-import {
-  assertLegacyHostTarget,
-  createLaunchPromptInputs,
-  createdWorkspaceReport,
-  legacyHostCreateResult
-} from './agent-launch-legacy-host'
-import {
-  AgentLaunchStructuredSessionRefusedError,
-  assertTerminalLaunchAdmissible,
-  terminalLaunchInputs,
-  type AgentLaunchStructuredSurface,
-  type AgentLaunchWorkspaceFactory
+import { createLaunchPromptInputs, createdWorkspaceReport } from './agent-launch-legacy-host'
+import type {
+  AgentLaunchStructuredSurface,
+  AgentLaunchWorkspaceFactory
 } from './agent-launch-surface-factories'
 import type { AgentLaunchExecution, AgentLaunchSurfaceExecution } from './agent-launch-execution'
 import {
@@ -74,34 +57,17 @@ export async function openAgentLaunch(
   const { intent, runtime } = execution
   const vocabulary = execution.vocabulary ?? DEFAULT_LAUNCH_VOCABULARY
   const preflight = execution.decidedMode ?? decideAgentLaunchIntentMode(execution)
-  assertTerminalLaunchAdmissible(intent, preflight.mode)
+  if (
+    !usesHerdr(intent.agent) ||
+    preflight.mode !== 'structured' ||
+    intent.reuseTerminal ||
+    (intent.target.kind === 'existing' && intent.target.connectionId) ||
+    execution.promptPolicy === 'legacy-host'
+  ) {
+    throw new AgentLaunchSurfaceUnavailableError('Herdr requires a supported local agent session')
+  }
   // A caller's own preparation (intent resolution) may have outlived its request.
   assertAgentPromptRequestActive(execution.signal)
-  if (execution.promptPolicy === 'legacy-host') {
-    assertLegacyHostTarget(execution)
-    const placed = await resolveWorkspace(execution, preflight)
-    const surface = published(execution, legacyHostCreateResult(execution, placed, preflight))
-    return opening(surface, async () => surface)
-  }
-
-  // A reused process cannot accept new argv; deliver through its PTY.
-  if (intent.reuseTerminal) {
-    const reused = published(execution, {
-      outcome: { kind: 'terminal', handle: intent.reuseTerminal.handle },
-      worktreeId: intent.target.kind === 'existing' ? intent.target.worktree : '',
-      receipt: preflight,
-      ...promptReceipt(intent, settledAtCreation(intent, {}))
-    })
-    const { handle } = intent.reuseTerminal
-    return opening(reused, async () => ({
-      ...reused,
-      ...promptReceipt(
-        intent,
-        await deliverTerminalLaunchPrompt(execution, handle, { freshLaunch: false })
-      )
-    }))
-  }
-
   const launch =
     (intent.target.kind === 'create-worktree' && preflight.mode === 'structured') ||
     intent.target.kind === 'create-folder-workspace'
@@ -111,40 +77,10 @@ export async function openAgentLaunch(
   let surfacePublished = false
   let recoverableWorktreeId: string | undefined
   try {
-    placed = await resolveWorkspace(execution, preflight, launch?.onWorkspaceCreated)
-    if (placed.startupTerminalHandle) {
-      const startup = published(execution, {
-        outcome: {
-          kind: 'terminal',
-          handle: placed.startupTerminalHandle,
-          ...(placed.startupTerminalPaneKey ? { paneKey: placed.startupTerminalPaneKey } : {})
-        },
-        worktreeId: placed.worktreeId,
-        receipt: preflight,
-        ...createdWorkspaceReport(placed),
-        ...promptReceipt(intent, settledAtCreation(intent, placed))
-      })
-      surfacePublished = true
-      launch?.release()
-      const { startupTerminalHandle, startupTerminalCreation, promptRodeLaunchCommand } = placed
-      return opening(
-        startup,
-        async () => ({
-          ...startup,
-          ...promptReceipt(
-            intent,
-            promptRodeLaunchCommand
-              ? HANDED_TO_TERMINAL
-              : await deliverTerminalLaunchPrompt(execution, startupTerminalHandle, {
-                  freshLaunch: true,
-                  terminalCreation: startupTerminalCreation
-                })
-          )
-        }),
-        startupTerminalCreation
-      )
+    placed = await resolveWorkspace(execution, launch?.onWorkspaceCreated)
+    if (placed.connectionId || placed.startupTerminalHandle) {
+      throw new Error('Unexpected unmanaged startup terminal')
     }
-
     // Recover a created workspace on cancellation before an agent exists.
     recoverableWorktreeId = execution.signal?.aborted ? placed.worktreeId : undefined
     assertAgentPromptRequestActive(execution.signal)
@@ -155,7 +91,7 @@ export async function openAgentLaunch(
       cwd: intent.cwd
     }
     execution.onStage?.('mode_settle')
-    let settled =
+    const settled =
       execution.decidedMode && intent.target.kind === 'existing'
         ? preflight
         : await resolveAgentLaunchModeOnHost(
@@ -170,34 +106,7 @@ export async function openAgentLaunch(
     execution.onStage?.('surface_create')
     recoverableWorktreeId = placed.worktreeId
     assertAgentPromptRequestActive(execution.signal)
-    let created: CreatedSurface
-    try {
-      created = await createSurface(execution, placed, settled)
-    } catch (error) {
-      if (
-        settled.mode !== 'structured' ||
-        !(error instanceof AgentLaunchStructuredSessionRefusedError)
-      ) {
-        throw error
-      }
-      if (
-        intent.target.kind === 'existing' &&
-        intent.surface === 'chat' &&
-        error.refusal.createAttemptRefusedBeforeCommit
-      ) {
-        throw new AgentLaunchSurfaceUnavailableError(
-          structuredAgentSessionRefusalMessage(error.refusal, null)?.message ?? error.message,
-          error.code
-        )
-      }
-      if (!isDefinitiveAgentSessionCreateRefusal(error.code)) {
-        throw error
-      }
-      // Cancellation must prevent a fallback from starting a new agent and argv prompt.
-      assertAgentPromptRequestActive(execution.signal)
-      settled = downgradeAgentLaunchModeForStructuredRefusal(settled, vocabulary, settlement)
-      created = await createTerminalSurface(execution, placed)
-    }
+    const created = await createSurface(execution, placed, settled)
     // Create warnings are untyped strings, so startup-failure warnings may remain stale after recovery.
     const warning = combineLaunchWarnings(placed.warning, created.warning)
     const surface = published(execution, {
@@ -229,14 +138,12 @@ export async function openAgentLaunch(
 }
 
 function published(execution: AgentLaunchExecution, surface: AgentLaunchResult): AgentLaunchResult {
-  warnStructuredLaunchDowngrade(execution.intent.agent, surface.receipt)
   execution.onSurfacePublished?.(surface)
   return surface
 }
 
 async function resolveWorkspace(
   execution: AgentLaunchExecution,
-  preflight: AgentLaunchModeReceipt,
   onWorkspaceCreated?: (worktreeId: string) => void
 ): Promise<Awaited<ReturnType<AgentLaunchWorkspaceFactory['createWorktree']>>> {
   const { intent } = execution
@@ -260,10 +167,9 @@ async function resolveWorkspace(
     // Reserved fields must come from the launch intent, not a stale create payload.
     create: withoutReservedAgentCreateFields(intent.target.create),
     ...(onWorkspaceCreated ? { onWorkspaceCreated } : {}),
-    ...(preflight.mode === 'structured' ? { promisedAgentChat: true } : {}),
-    startupAgent: preflight.mode === 'structured' ? undefined : intent.agent,
-    ...createLaunchPromptInputs(execution, preflight.mode),
-    ...(preflight.mode === 'structured' ? {} : terminalLaunchInputs(intent))
+    promisedAgentChat: true,
+    startupAgent: undefined,
+    ...createLaunchPromptInputs(execution, 'structured')
   })
   // Without a startup terminal, no command carried the prompt; delivery is still owed.
   const { promptRodeLaunchCommand, ...rest } = created
@@ -309,32 +215,5 @@ async function createSurface(
       ...ignoredStructuredLaunchInputsWarning(intent)
     }
   }
-  return createTerminalSurface(execution, workspace)
-}
-
-async function createTerminalSurface(
-  { intent, surfaces, signal }: AgentLaunchSurfaceExecution,
-  workspace: { worktreeId: string; connectionId?: string | null }
-): Promise<CreatedSurface> {
-  assertTerminalLaunchAdmissible(intent, 'terminal')
-  const prompt = terminalPromptCreateInputs(intent)
-  const terminal = await surfaces.createTerminalAgent({
-    worktreeId: workspace.worktreeId,
-    agent: intent.agent,
-    ...prompt,
-    ...terminalLaunchInputs(intent),
-    viewMode: 'terminal',
-    ...(signal ? { signal } : {})
-  })
-  const carried = Boolean(prompt.startupPrompt && terminal.promptRodeLaunchCommand)
-  return {
-    outcome: {
-      kind: 'terminal',
-      handle: terminal.handle,
-      ...(terminal.paneKey ? { paneKey: terminal.paneKey } : {})
-    },
-    terminalCreation: terminal.terminalCreation,
-    ...(terminal.warning ? { warning: terminal.warning } : {}),
-    ...(carried ? { promptRodeLaunchCommand: true } : {})
-  }
+  throw new Error('Cannot downgrade a Herdr agent to an unmanaged terminal')
 }

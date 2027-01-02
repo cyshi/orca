@@ -1,3 +1,4 @@
+import { recognizeAgentProcessFromCommandLine } from '#shared/agent-status/process/agent-process-recognition'
 import type { PtyCellSize } from '../../../shared/terminal/pty/pty-cell-size'
 import type { PtyCreationDisposition } from '../../../shared/terminal/pty/lifecycle/pty-creation-disposition'
 import { TerminalCreationWork } from '../terminal-host/terminal-creation-work'
@@ -70,6 +71,9 @@ export async function checkPtySpawnHealth(): Promise<void> {
 
 /** Plan first so validation uses the host or WSL cwd that spawn will actually use. */
 export async function createPtySubprocess(opts: PtySubprocessOptions): Promise<SubprocessHandle> {
+  if (recognizeAgentProcessFromCommandLine(opts.command, { includeHeadlessOneShot: true })) {
+    throw new Error('Use a managed Herdr chat for agent startup')
+  }
   const work = new TerminalCreationWork()
   try {
     const size = normalizePtySize(opts.cols, opts.rows)

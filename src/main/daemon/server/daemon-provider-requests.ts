@@ -4,7 +4,6 @@ import { sharedPromiseSettlementWaiters } from '#shared/concurrency/promise-sett
 import { enumerateDirectoryOnce } from '../permissions/directory-enumeration-probe'
 import type { ConnectedDaemonClient } from './daemon-client-connections'
 import type { DaemonRequest } from '../protocol/daemon-rpc-contract'
-import { spawnHostedProvider } from './daemon-provider-spawn'
 
 /** Undefined leaves every other request to the router. */
 export function answerProviderRequest(
@@ -33,5 +32,5 @@ export function answerProviderRequest(
       .catch(() => null)
       .then((outcome) => ({ outcome }))
   }
-  return spawnHostedProvider(request.payload, options.acceptsProviderWork)
+  return Promise.reject(new Error('Unmanaged provider spawn disabled'))
 }

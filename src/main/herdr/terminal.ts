@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { type Core, CoreError, fields, type Fields } from './core'
+import { type Core, CoreError, fields, type Fields, checkNativeError } from './core'
 import { NativeResume } from './resume'
 import type { NativeAgent } from './route'
 import { extractReply } from './screen'
 
 export type Boot = {
+  purpose?: string
   adopting?: boolean
   stateDirectory?: string
   agent: NativeAgent
@@ -35,7 +36,13 @@ export class NativeTerminal {
     readonly agent: NativeAgent,
     readonly id: string,
     readonly pid: number,
-    private readonly owner: { name: string; created: number },
+    private readonly owner: {
+      name: string
+      created: number
+      binding: string
+      cwd: string
+      restricted: boolean
+    },
     readonly reattached: boolean,
     private readonly resources: { resume?: NativeResume; disposeConfig?: () => Promise<void> }
   ) {}
@@ -50,8 +57,12 @@ export class NativeTerminal {
           boot.env.GEMINI_HOME
         ]
       : []
-    const binding = createHash('sha256')
+    const resumeBinding = createHash('sha256')
       .update(JSON.stringify([boot.sessionId, boot.agent, boot.cwd, ...scope]))
+      .digest('hex')
+    // Preserve cold agy aliases written by earlier releases. Never attach their live processes.
+    const binding = createHash('sha256')
+      .update(JSON.stringify(['gateway-v1', resumeBinding, boot.purpose, boot.model]))
       .digest('hex')
     const name = `orca-${binding.slice(0, 24)}`
     boot.signal?.throwIfAborted()
@@ -77,7 +88,7 @@ export class NativeTerminal {
       : await NativeResume.prepare(
           boot.agent,
           boot.stateDirectory,
-          binding,
+          resumeBinding,
           boot.resume,
           boot.model,
           boot.readOnly
@@ -123,7 +134,13 @@ export class NativeTerminal {
       boot.agent,
       info.address,
       info.pid,
-      { name, created: info.created_ms },
+      {
+        name,
+        created: info.created_ms,
+        binding,
+        cwd: boot.cwd,
+        restricted: Boolean(boot.readOnly)
+      },
       Boolean(old),
       { resume, disposeConfig: config?.dispose }
     )
@@ -132,6 +149,7 @@ export class NativeTerminal {
         await terminal.call('wait', { timeout: 45 }, boot.signal)
       }
       const current = await terminal.inspect()
+      checkNativeError(current)
       if (!['done', 'idle', 'blocked'].includes(String(word(current)))) {
         throw new Error(
           `Native CLI not ready. Inspect HC_SESSION=${core.session} hc attach ${terminal.id}`
@@ -144,6 +162,10 @@ export class NativeTerminal {
       }
       throw error
     }
+  }
+
+  capturedConversation() {
+    return this.resources.resume?.captured
   }
 
   async conversation(existing?: string) {
@@ -191,6 +213,8 @@ export class NativeTerminal {
     if (
       info.name !== this.owner.name ||
       info.pid !== this.pid ||
+      fields(info.labels).orca !== this.owner.binding ||
+      info.cwd !== this.owner.cwd ||
       info.created_ms !== this.owner.created ||
       info.state !== 'live'
     ) {
@@ -237,6 +261,8 @@ export class NativeTerminal {
       .join('\n')
     const allowOnce =
       status.kind === 'permission' &&
+      !/\d+ lines? hidden|\d+ more lines?|\btruncated\b/i.test(request) &&
+      request.trimEnd().split('\n').length <= 36 &&
       tail.split('\n').filter((line) => /^\s*[>\u276f\u203a]/.test(line)).length === 1 &&
       !/trust (?:this|the) (?:folder|directory)|sign in/i.test(tail) &&
       /^\s*[>\u276f\u203a]\s*(?:1[.)]\s*)?(?:Yes, accept this change|Yes, run command|Yes, proceed(?: \(y\))?|Yes|Allow once|Allow this time)\s*$/im.test(
@@ -352,6 +378,7 @@ export class NativeTerminal {
     const endMarker = `END_${marker}`
     const prompt = `Respond to this Orca turn:\n${text}\n\nFrame your final answer as follows. Begin a fresh line with the literal token "${marker}" (without quotes), a space, then your answer. Finish with a space and the exact token "${endMarker}" (without quotes). Keep the final answer under 3500 characters.`
     const before = await this.inspect()
+    checkNativeError(before)
     if (word(before) === 'blocked') {
       throw new Error(
         `Native CLI requires setup or a pending decision. Inspect HC_SESSION=${this.core.session} hc attach ${this.id}`
@@ -393,11 +420,16 @@ export class NativeTerminal {
       this.core.request('terminal.wait', { terminal: this.id, timeout: 1800 }, signal, 1810000)
     let result = await wait()
     while (result.status === 'blocked') {
+      if (this.owner.restricted) {
+        await this.close()
+        throw new Error('Restricted Herdr task cannot request permissions')
+      }
       await this.confirm(await this.inspect(), ask, signal)
       result = await wait()
     }
     await this.resources.resume?.capture()
     const end = await this.inspect()
+    checkNativeError(end)
     if (
       result.reason !== 'status' ||
       word(end) !== 'done' ||
@@ -452,7 +484,11 @@ export class NativeTerminal {
       await this.resources.resume?.discard()
       return true
     }
-    if (info.name !== this.owner.name || info.created_ms !== this.owner.created) {
+    if (
+      fields(info.labels).orca !== this.owner.binding ||
+      info.name !== this.owner.name ||
+      info.created_ms !== this.owner.created
+    ) {
       throw new Error('Herdr terminal no longer owned')
     }
     if (info.state === 'live') {

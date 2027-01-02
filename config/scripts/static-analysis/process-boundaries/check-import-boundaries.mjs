@@ -1,3 +1,4 @@
+import { mayImportHerdr, checkHerdrBoundary } from './check-herdr-boundary.mjs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -25,7 +26,8 @@ export function main(
   const mayImportCompat = compatSourceFilter()
   const sources = collectSources(
     root,
-    (file, text) => mayImportProcessHost(file, text) || mayImportCompat(file, text)
+    (file, text) =>
+      mayImportProcessHost(file, text) || mayImportCompat(file, text) || mayImportHerdr(file, text)
   )
   const cache = openCloneResultCache(root, {
     name: 'module-specifiers-v1',
@@ -51,8 +53,9 @@ export function main(
   }
   const processHost = checkProcessHostImports(root, sources, specifiersFor)
   const compatibility = checkCompatBoundaryImports(root, sources, specifiersFor)
+  const herdr = checkHerdrBoundary(sources, specifiersFor)
   cache.save()
-  return Math.max(processHost, compatibility)
+  return Math.max(processHost, compatibility, herdr)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

@@ -1,13 +1,14 @@
 # Orca sessions through Herdr Core
 
-This branch defaults local Codex, Claude Code and Antigravity structured sessions to an interactive CLI under Herdr Core. The standard chat, Bot message and structured worker paths share the adapter in `src/main/runtime/agent-session/herdr` and the terminal bridge in `src/main/herdr`. Newly assigned local workers of these types select the chat transport even when the ordinary preference is terminal. Existing terminal reuse, remote execution and other providers keep their own routing.
+Local Orca Agent chats, Bots, workers, automations and auxiliary generation share the in-process Herdr gateway. The only registered execution adapters are for Codex, Antigravity (agy) and Claude Code. Missing Herdr, unsupported providers, unverified handles, old provider relays and terminal-only, remote or WSL launches fail closed. The regular automation dispatcher uses managed chats even for a terminal preference. A caller requiring a raw terminal cannot use it as a fallback.
 
 ## Running the branch
 
 Put `hc`, `codex`, `claude` and `agy` on the host and Herdr login PATH. Authenticate and complete each native client's first-run setup in the intended workspace first. Use a separate Orca development profile. Launch Orca as usual. The adapter defaults to the Herdr session `orca-native`. Inspect its terminals with `hc ls --session orca-native --table`.
 
 - Set `ORCA_HERDR_SESSION` to isolate profiles. The optional executable overrides are `ORCA_HERDR_HC`, `ORCA_HERDR_CODEX`, `ORCA_HERDR_CLAUDE` and `ORCA_HERDR_AGY`. Orca's installation checks still need to discover the programs.
-- Restart with `ORCA_HERDR_CORE=0` to use the upstream adapters for new sessions. Keep the profile's Herdr resume files with the profile. The upstream ACP adapter cannot interpret a Herdr alias.
+- The old `ORCA_HERDR_CORE=0` switch is ignored. An existing chat needs its local `herdr-executions` binding for cold resume. Earlier agy aliases additionally have a workspace-scoped proof in `herdr-resume`. Preserve both with the profile. Start a new chat if identity cannot be verified.
+- The gateway journals operation digests, terminal identities and transitions in `herdr-executions/events.jsonl`. It claims each Orca session and message pair before sending. A duplicate is refused even after a restart. An ambiguous delivery needs review. The journal does not contain prompts or answers.
 - The bridge sends text to interactive programs via `hc connect`. It waits for confirmation before reporting delivery and never falls back to another model transport on error. Standard CLI histories and provider retention apply. Orca's session environment and instructions go to that native process.
 - A live terminal must match the session, workspace and process identity. Cold starts use Codex's status UUID, Claude's assigned session ID or agy's conversation UUID. agy reports its ID after the first send. A private temporary log under `herdr-resume` is removed once the ID is captured or the terminal is closed. A crash can leave this log behind.
 - Stop interrupts the current turn. An unconfirmed interrupt closes the owned terminal. A recognized permission dialog offers a person a single approval or Stop. An unrecognized dialog only offers Stop. A changed prompt invalidates the decision. Login, workspace trust and first-run questions stay with the native client.
@@ -21,9 +22,13 @@ The test project used a copy of `src/main/herdr/screen.ts` named `reply.ts` from
 
 A second run caught a false prompt mismatch when agy added a pending-count badge to its footer. With that fixed, a fresh profile completed the same one-message task with a single dispatch. Five individual approvals in Orca Home Chat covered inspecting the workspace, reproducing the failure, editing the parser, retesting with a Git status and diff, and sending the report. The Bot independently verified the fix and closed the item. The worker used the registered agent ID `antigravity`. The Orca CLI does not accept `agy` as an agent ID.
 
-Separate session-host checks covered cold resume for Codex and agy and interruption followed by another Codex turn. Claude Code was installed but signed out.
+In the strict build, the Bot used a single dispatch, rejected an optional extra command, ran the requested tests itself and followed up with the original worker. Both native clients were checked for cold resume, stop and subsequent input. No Claude login or runtime validation was attempted for this change.
 
-The adapter reads a final text frame from a TUI and asks for replies under 3,500 characters. Formatting can wrap and a TUI change can break detection. Missing or ambiguous frames fail the turn. There is no streaming, image input, per-turn model switching, SDK-provided tools, live account change, WSL support or recovery of an interrupted tool call. Restricted Bot look-around and reply-only jobs are refused because the TUI cannot enforce their tool policy. Normal Bot conversations and worker tasks use native CLI tools and their local permission settings.
+Look around uses facts supplied by Orca and validates suggestions before calling the existing handler. It does not browse projects or services independently. Memory upkeep uses reply-only mode. Both request restricted native configurations and refuse interactive escalation. One-shot text generation uses this policy too. The avatar path requires native image support and a session-owned file. Restricted Claude jobs are unavailable.
+
+The adapter reads a final text frame from a TUI and requests replies under 3,500 characters. Wrapping may alter structured responses. Missing or ambiguous frames fail the turn. Streaming, image input, mid-turn model switching, live account changes and recovery of interrupted tools remain unsupported. Agents must already be signed in and ready in their launch directories.
+
+The CI import check protects known entry points. Upstream provider source remains in the fork for compatibility and transcript handling. The gateway is part of the host process. Ordinary shells, setup scripts, plugins, provider-native subprocesses and arbitrary trusted host code are outside its isolation boundary. Do not treat the import check, local audit files or CLI settings as OS enforcement.
 
 ## Standalone command from the original proof
 

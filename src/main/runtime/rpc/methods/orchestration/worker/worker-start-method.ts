@@ -76,10 +76,16 @@ export async function startWorker(
   startFollowUp?: WorkerFollowUp
 ): Promise<WorkerStartReceipt> {
   const { runtime, orchestrationMutation, orchestrationCaller } = ctx
-  if (startParams.origin !== undefined && startParams.on) {
+  if (startParams.agent === 'agy') {
+    startParams = { ...startParams, agent: 'antigravity' }
+  }
+  if (
+    startParams.on ||
+    (startParams.terminal && !startParams.terminal.startsWith(ORCA_SESSION_ADDRESS_PREFIX))
+  ) {
     throw new OrchestrationError(
-      'invalid_argument',
-      "--item can't be combined with --on: worker-start --item starts workers on this computer, where the item is. No effects were applied.",
+      'worker_agent_unavailable',
+      'Herdr cannot use a remote host or an unmanaged terminal',
       { effectsApplied: false }
     )
   }

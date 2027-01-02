@@ -1,10 +1,8 @@
+import { usesHerdr } from '../../../../../../../herdr/route'
 import type { TuiAgent } from '../../../../../../../../shared/agent-launch/catalog/tui-agent'
 import { isTuiAgent } from '../../../../../../../../shared/agent-launch/catalog/tui-agent-config'
 import type { AgentLaunchModeReceipt as WorkerStartModeReceipt } from '../../../../../../../../shared/agent-launch/contracts/agent-launch-intent'
-import {
-  readStructuredCreateSupport,
-  type CreateSupportRuntime
-} from '../../../../../../../agent-launch/agent-launch-support-place'
+import type { CreateSupportRuntime } from '../../../../../../../agent-launch/agent-launch-support-place'
 import type { OrcaRuntimeService } from '../../../../../../orca-runtime'
 import type { RuntimeHostPart } from '../../../../../../construction/runtime-host-part'
 import type { WorkspaceLookupsPart } from '../../../../../../workspaces/catalog/workspace-lookups-part'
@@ -20,12 +18,10 @@ import {
 } from './worker-launch-preferences'
 
 import { chatWorkerMode } from '../../../chat-assignee-admission'
-import { withoutBotLaunchChoicesOffHost } from '../worker-bot-launch-defaults'
 import { lineageModeForResolvedAgent } from '../worker-chat-lineage'
 import type { WorkerStartInput } from '../worker-start-input'
 import type { OrcaSessionId } from '../../../../../../../../shared/agent-session/identity/orca-session-address'
 import { resolveWorkerStartModeOnHost } from '../../../structured-workers/orchestration-worker-start-mode'
-import { readAntigravityConfiguredEffort } from '../../../../../../agent-session/model-catalog/antigravity-listed-efforts'
 import { structuredAgentChatProgramInstalled } from '../../../../../../agent-session/launch/structured-agent-availability'
 
 export const WORKER_AGENT_UNAVAILABLE = 'worker_agent_unavailable'
@@ -44,43 +40,10 @@ export async function preflightWorkerLaunchMode(
   }
 ) {
   const resolved = args.resolvedLaunch.launch
-  if (resolved.customAcpAgent) {
-    const agent = resolved.customAcpAgent
-    const support =
-      args.resolvedWorktree &&
-      (await readStructuredCreateSupport(
-        args.runtime,
-        { worktreeId: args.resolvedWorktree.id },
-        agent,
-        true
-      ))
-    if (!args.resolvedWorktree || !support?.supported) {
-      throw new OrchestrationError(
-        WORKER_AGENT_UNAVAILABLE,
-        `The custom ACP agent ${agent} cannot start a chat in this workspace.`,
-        { effectsApplied: false, agent, reason: support?.reason }
-      )
-    }
-    const installed = await structuredAgentChatProgramInstalled(
-      agent,
-      args.runtime.parts.host,
-      args.resolvedWorktree.path,
-      { refreshOnMiss: true }
-    )
-    if (!installed) {
-      throw new OrchestrationError(
-        WORKER_AGENT_UNAVAILABLE,
-        `Check the launch command for ${agent} in Settings → Agents. No worker was started.`,
-        { effectsApplied: false, agent, reason: 'not_installed' }
-      )
-    }
-    const mode: WorkerStartModeReceipt = {
-      mode: 'structured',
-      preferred: 'structured',
-      reason: 'requested',
-      detail: 'Started a structured chat session worker with the registered custom ACP agent.'
-    }
-    return { mode, launch: resolved, warning: args.resolvedLaunch.warning }
+  if (resolved.customAcpAgent || args.reopensTerminal || !usesHerdr(args.agent)) {
+    throw new OrchestrationError(WORKER_AGENT_UNAVAILABLE, 'Worker requires a local Herdr agent', {
+      effectsApplied: false
+    })
   }
   const decided = lineageModeForResolvedAgent(args.runtime, args.mode, args)
   const mode = chatWorkerMode(
@@ -94,61 +57,21 @@ export async function preflightWorkerLaunchMode(
     }),
     args.chat
   )
+  if (mode.mode !== 'structured') {
+    throw new OrchestrationError(
+      WORKER_AGENT_UNAVAILABLE,
+      'Worker cannot fall back to a terminal',
+      { effectsApplied: false }
+    )
+  }
   const settled = settleWorkerLaunchPreferencesForMode(
     args.agent,
-    args.reopensTerminal ? 'terminal' : mode.mode,
+    mode.mode,
     args.params.inheritedLaunchPreferences,
-    mode.mode === 'terminal'
-      ? await withoutBotLaunchChoicesOffHost({
-          workers: args.runtime.parts.workers,
-          params: args.params,
-          agent: args.agent,
-          launch: resolved,
-          target: launchTarget(args)
-        })
-      : resolved,
+    resolved,
     args.resolvedLaunch.warning
   )
-  const launch =
-    mode.mode === 'terminal' && !args.reopensTerminal && !args.params.inheritedLaunchPreferences
-      ? await withAntigravityConfiguredEffort(args, settled.launch)
-      : settled.launch
-  return { mode, launch, warning: joinWorkerStartWarnings(settled.warning) }
-}
-
-function launchTarget({
-  creationTarget,
-  resolvedWorktree
-}: Pick<Parameters<typeof preflightWorkerLaunchMode>[0], 'creationTarget' | 'resolvedWorktree'>) {
-  return creationTarget
-    ? { repo: creationTarget.repoSelector }
-    : { worktree: resolvedWorktree && `id:${resolvedWorktree.id}` }
-}
-
-/** A chat takes agy's configured level itself; a terminal's bare `--model` needs it spelled out. */
-async function withAntigravityConfiguredEffort(
-  args: Pick<
-    Parameters<typeof preflightWorkerLaunchMode>[0],
-    'runtime' | 'agent' | 'resolvedWorktree' | 'creationTarget'
-  >,
-  launch: Parameters<typeof preflightWorkerLaunchMode>[0]['resolvedLaunch']['launch']
-) {
-  const { model, effort } = launch.preferences ?? {}
-  if (args.agent !== 'antigravity' || !model || effort) {
-    return launch
-  }
-  const configured = await readAntigravityConfiguredEffort(args.runtime, model, async () =>
-    launchTarget(args)
-  )
-  return configured && launch.receipt.effective
-    ? {
-        preferences: { ...launch.preferences, ...configured },
-        receipt: {
-          ...launch.receipt,
-          effective: { ...launch.receipt.effective, effort: configured.effort }
-        }
-      }
-    : launch
+  return { mode, launch: settled.launch, warning: joinWorkerStartWarnings(settled.warning) }
 }
 
 /** A paired server's not-installed refusal, naming the server as this Orca calls it. */

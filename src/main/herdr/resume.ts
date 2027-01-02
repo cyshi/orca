@@ -5,6 +5,7 @@ import { type NativeAgent, nativeCommand, nativeSessionId } from './route'
 
 // agy creates its conversation only after input. Keep a stable Orca link to the CLI's eventual ID.
 export class NativeResume {
+  captured?: string
   private constructor(
     readonly argv: string[],
     readonly handle: string | undefined,
@@ -59,6 +60,7 @@ export class NativeResume {
     }
     const id = /Streaming conversation ([a-f0-9-]{36})\b/i.exec(text)?.[1]
     if (id && nativeSessionId.test(id)) {
+      this.captured = id
       await writeFile(this.path, JSON.stringify({ id, handle: this.handle }), { mode: 0o600 })
       await this.discard()
     }

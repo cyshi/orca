@@ -103,3 +103,15 @@ export class Core {
     return result.text
   }
 }
+
+// Use the native status for the active session. Never copy the TUI scrollback into an error.
+export function checkNativeError(info: Fields) {
+  if (!info.status || fields(info.status).state !== 'error') {
+    return
+  }
+  const detail = fields(info.status).msg
+  if (typeof detail === 'string' && detail.trim()) {
+    throw new Error(`Native CLI error: ${detail.trim().split(/\r?\n/, 1)[0].slice(0, 320)}`)
+  }
+  throw new Error('Native CLI reported an error')
+}

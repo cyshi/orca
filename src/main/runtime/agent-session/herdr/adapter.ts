@@ -24,8 +24,9 @@ import type {
   StructuredAgentRuntimeAdapter
 } from '../installation/structured-agent-runtime-registration-types'
 import { readProcessStartTimeMs } from '../ownership/agent-session-process-identity-probe'
-import { Core } from '../../../herdr/core'
-import { NativeTerminal, type Approval, type Boot } from '../../../herdr/terminal'
+import { HerdrSession } from '../../../herdr/gateway'
+import { reviewLook, type Suggest, lookInstructions } from './look'
+import type { Approval, Boot } from '../../../herdr/terminal'
 
 type Turn = {
   id: string
@@ -36,7 +37,8 @@ type Turn = {
   finished?: Promise<void>
 }
 type Session = {
-  terminal: NativeTerminal
+  terminal: HerdrSession
+  suggest?: Suggest
   link?: AgentSessionProviderHandleLink
   generation: string
   fence: number
@@ -48,11 +50,11 @@ type Session = {
 }
 type Prepare = (
   input: StructuredAgentSessionAcquireInput
-) => Promise<Boot & { instructions: string | null }>
+) => Promise<Boot & { instructions: string | null; purpose: string; suggest?: Suggest }>
 
 export function createHerdrAdapter(
   prepare: Prepare,
-  core = new Core(process.env.ORCA_HERDR_SESSION ?? 'orca-native'),
+  gateway = HerdrSession,
   deliver?: StructuredAgentAdapterContext['deliverLifecycle']
 ): StructuredAgentRuntimeAdapter {
   const sessions = new Map<string, Session>()
@@ -112,7 +114,7 @@ export function createHerdrAdapter(
   }
   return {
     supportsLocation: (location) => !location.wslDistro,
-    acquire: async (input) => acquire(input, prepare, core, sessions, opening, deliver),
+    acquire: async (input) => acquire(input, prepare, gateway, sessions, opening, deliver),
     async open(input) {
       const session = current(input.sessionId, input.fence)
       if (session.generation !== input.acquisitionGeneration) {
@@ -170,7 +172,7 @@ export function createHerdrAdapter(
 async function acquire(
   input: StructuredAgentSessionAcquireInput,
   prepare: Prepare,
-  core: Core,
+  gateway: typeof HerdrSession,
   sessions: Map<string, Session>,
   opening: Set<string>,
   deliver?: StructuredAgentAdapterContext['deliverLifecycle']
@@ -183,7 +185,7 @@ async function acquire(
   opening.add(id)
   try {
     const boot = await prepare(input)
-    const terminal = await NativeTerminal.launch(core, boot)
+    const terminal = await gateway.open(boot, boot.purpose)
     try {
       const processIdentity = {
         hostId: input.identity.hostId,
@@ -219,6 +221,7 @@ async function acquire(
         generation,
         fence: input.fence,
         instructions: boot.instructions,
+        suggest: boot.suggest,
         events,
         watch
       }
@@ -366,15 +369,18 @@ function herdrDispatch(
         throw new Error('Lost Herdr session')
       }
       session.turn = turn
-      const message = [session.instructions, text].filter(Boolean).join('\n\n')
+      const message = [session.instructions, text, session.suggest ? lookInstructions : null]
+        .filter(Boolean)
+        .join('\n\n')
       turn.finished = terminal
-        .turn(message, prompt, turn.stop.signal, () => {
+        .turn(input.clientMessageId, message, prompt, turn.stop.signal, () => {
           turn.sent = true
           session.instructions = null
           events.appendItem(root, running, lifecycle)
           events.publish()
           handoff.resolve()
         })
+        .then((answer) => (session.suggest ? reviewLook(answer, session.suggest) : answer))
         .then(
           (answer) => {
             events.appendItem(

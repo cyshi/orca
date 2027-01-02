@@ -1,7 +1,7 @@
 import { loginSaveResults } from '../../telemetry/claude-login-save'
 import type { Socket } from 'node:net'
 import type { ConnectedDaemonClient } from '../server/daemon-client-connections'
-import { NOTIFY_PREFIX, type DaemonRequest } from '../protocol/daemon-rpc-contract'
+import type { DaemonRequest } from '../protocol/daemon-rpc-contract'
 import {
   PROVIDER_RELAY_REQUEST_TYPES,
   RELAY_ACKS_MAX,
@@ -12,7 +12,6 @@ import { jsonObject } from '#shared/json-stream/json-value-property'
 import { readProviderRelayErrorCode } from '../protocol/provider-relay-error'
 import { errorMessage } from '#shared/errors/error-message'
 import type { ProviderRelayHost } from './provider-relay-host'
-import { relayAttachmentTag } from './provider-relay-attachment'
 import { answerToolRelayFrontRequest } from '../tool-relay-front/daemon-tool-relay-front-requests'
 
 function isRelayRequest(request: DaemonRequest): request is ProviderRelayRequest {
@@ -49,47 +48,11 @@ export function answerProviderRelayRequest(
   const instance = relays.daemonInstance ? { daemonInstance: relays.daemonInstance } : {}
   switch (request.type) {
     case 'relaySpawn':
-      return relays
-        .spawn(
-          request.payload?.spec,
-          request.payload?.chatKey,
-          payload.policy,
-          payload.agent,
-          payload.keep,
-          payload.toolGrants
-        )
-        .then((spawned) =>
-          'relayId' in spawned
-            ? { ...spawned, ...instance, releaseUsersRecorded: true as const }
-            : spawned
-        )
-    case 'relayAttach': {
-      if (!client.streamSocket) {
-        return Promise.reject(new Error('Daemon client connection is incomplete; reconnect'))
-      }
-      const tag = relayAttachmentTag(payload.attachmentId)
-      if (!tag) {
-        return Promise.reject(new Error('Invalid relay attachment id'))
-      }
-      return relays.attach(
-        clientId,
-        { socket: client.streamSocket, framing: client.streamFraming, ...tag },
-        relayId,
-        payload.fromSeq,
-        payload.policy,
-        payload.kept
-      )
-    }
+    case 'relayAttach':
     case 'relayWrite':
-      // A notification can't hear a refusal, so a refused write would vanish; only requests may write.
-      if (request.id.startsWith(NOTIFY_PREFIX)) {
-        return Promise.reject(new Error('relayWrite must be a request'))
-      }
-      if (payload.captureBeforeDelete === true && payload.data === '') {
-        return relays.captureBeforeDelete(clientId, relayId).then(() => ({}))
-      }
-      relays.write(clientId, relayId, payload.data)
-      return Promise.resolve({})
+      return Promise.reject(
+        new Error('Provider relay execution is disabled. Open a Herdr session.')
+      )
     case 'relayAck':
       return Promise.resolve(relays.ack(clientId, relayId, payload.seq, payload.keepFrom, payload))
     case 'relayAcks':

@@ -1,10 +1,7 @@
 export type NativeAgent = 'codex' | 'claude' | 'antigravity'
 
 export function usesHerdr(agent?: string): agent is NativeAgent {
-  return (
-    process.env.ORCA_HERDR_CORE !== '0' &&
-    (agent === 'codex' || agent === 'claude' || agent === 'antigravity')
-  )
+  return agent === 'codex' || agent === 'claude' || agent === 'antigravity'
 }
 
 export const nativeSessionId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
@@ -27,12 +24,12 @@ export function nativeCommand(
       '--sandbox',
       readOnly ? 'read-only' : 'workspace-write',
       '--ask-for-approval',
-      'on-request',
+      readOnly ? 'never' : 'on-request',
       ...selection,
       ...(resume ? ['resume', resume] : [])
     ]
   }
-  if (readOnly) {
+  if (readOnly && agent !== 'antigravity') {
     throw new Error('Read-only launch needs native sandbox enforcement')
   }
   if (agent === 'claude') {

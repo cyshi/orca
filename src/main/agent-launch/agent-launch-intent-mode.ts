@@ -1,3 +1,4 @@
+import { usesHerdr } from '../herdr/route'
 import type {
   AgentLaunchIntent,
   AgentLaunchModeReceipt
@@ -20,6 +21,7 @@ export function decideAgentLaunchIntentMode(execution: {
 }): AgentLaunchModeReceipt {
   const { intent, runtime } = execution
   return decideAgentLaunchMode({
+    chatLineage: usesHerdr(intent.agent),
     placement: {
       agent: intent.agent,
       workspaceKind: workspaceKindForLaunchTarget(intent.target),
